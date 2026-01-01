@@ -3,14 +3,24 @@ from typing import List
 from dotenv import load_dotenv
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
+
+from path import PUBLICATION_PATH
+from util import load_json, group_docs_by_id
 from vectordb import VectorDB
 from langchain_openai import ChatOpenAI
 from langchain_groq import ChatGroq
 from langchain_google_genai import ChatGoogleGenerativeAI
+import logging
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+
+logger = logging.getLogger(__name__)
 # Load environment variables
 load_dotenv()
-
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 def load_documents() -> List[str]:
     """
@@ -26,6 +36,19 @@ def load_documents() -> List[str]:
     # HINT: Your implementation depends on the type of documents you are using (.txt, .pdf, etc.)
 
     # Your implementation here
+    publications = load_json(PUBLICATION_PATH)
+    grouped_docs = group_docs_by_id(publications)
+
+    pub_id = os.getenv("PUBLICATION_ID")
+
+    if not pub_id:
+        raise ValueError("PUBLICATION_ID not set")
+
+    if pub_id not in grouped_docs:
+        raise ValueError(f"Publication {pub_id} not found")
+
+    results = grouped_docs[pub_id]
+    logger.debug(results)
     return results
 
 
@@ -53,12 +76,27 @@ class RAGAssistant:
         # HINT: Use ChatPromptTemplate.from_template() with a template string
         # HINT: Your template should include placeholders for {context} and {question}
         # HINT: Design your prompt to effectively use retrieved context to answer questions
-        self.prompt_template = None  # Your implementation here
+        RAG_PROMPT = ChatPromptTemplate.from_template("""
+        You are a helpful research assistant.
+
+        Use the following context to answer the question.
+        If the answer is not in the context, say you don't know.
+
+        Context:
+        {context}
+
+        Researcher's Question: {question}
+
+        Answer: Provide a comprehensive answer based on the research findings above.
+        """
+        )
+
+        self.prompt_template = RAG_PROMPT #one  # Your implementation here
 
         # Create the chain
         self.chain = self.prompt_template | self.llm | StrOutputParser()
 
-        print("RAG Assistant initialized successfully")
+        logger.info("RAG Assistant initialized successfully")
 
     def _initialize_llm(self):
         """
@@ -68,21 +106,21 @@ class RAGAssistant:
         # Check for OpenAI API key
         if os.getenv("OPENAI_API_KEY"):
             model_name = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            print(f"Using OpenAI model: {model_name}")
+            logger.info(f"Using OpenAI model: {model_name}")
             return ChatOpenAI(
                 api_key=os.getenv("OPENAI_API_KEY"), model=model_name, temperature=0.0
             )
 
         elif os.getenv("GROQ_API_KEY"):
             model_name = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
-            print(f"Using Groq model: {model_name}")
+            logger.info(f"Using Groq model: {model_name}")
             return ChatGroq(
                 api_key=os.getenv("GROQ_API_KEY"), model=model_name, temperature=0.0
             )
 
         elif os.getenv("GOOGLE_API_KEY"):
             model_name = os.getenv("GOOGLE_MODEL", "gemini-2.0-flash")
-            print(f"Using Google Gemini model: {model_name}")
+            logger.info(f"Using Google Gemini model: {model_name}")
             return ChatGoogleGenerativeAI(
                 google_api_key=os.getenv("GOOGLE_API_KEY"),
                 model=model_name,
@@ -114,6 +152,7 @@ class RAGAssistant:
         Returns:
             Dictionary containing the answer and retrieved context
         """
+
         llm_answer = ""
         # TODO: Implement the RAG query pipeline
         # HINT: Use self.vector_db.search() to retrieve relevant context chunks
@@ -121,21 +160,49 @@ class RAGAssistant:
         # HINT: Use self.chain.invoke() with context and question to generate the response
         # HINT: Return a string answer from the LLM
 
+        vector_result = self.vector_db.search(input,n_results)
+
+        if not vector_result["documents"]:
+            return "I don’t have relevant information to answer that."
+
+        llm_answer = self.chain.invoke({
+            "context": self.build_context(vector_result),
+            "question": input
+        })
+
+
         # Your implementation here
         return llm_answer
 
+    def build_context(self, vector_result: dict) -> str:
+        blocks = []
+
+        for doc, meta, dist in zip(
+                vector_result["documents"],
+                vector_result["metadatas"],
+                vector_result["distances"],
+        ):
+            blocks.append(
+                f"""SOURCE: {meta.get("source_id", "unknown")}
+                CHUNK: {meta.get("chunk_id", "n/a")}
+                DISTANCE: {dist:.4f}
+                CONTENT:
+                {doc}""".strip()
+            )
+
+        return "\n\n---\n\n".join(blocks)
 
 def main():
     """Main function to demonstrate the RAG assistant."""
     try:
         # Initialize the RAG assistant
-        print("Initializing RAG Assistant...")
+        logger.info("Initializing RAG Assistant...")
         assistant = RAGAssistant()
 
         # Load sample documents
-        print("\nLoading documents...")
+        logger.info("\nLoading documents...")
         sample_docs = load_documents()
-        print(f"Loaded {len(sample_docs)} sample documents")
+        logger.info(f"Loaded {len(sample_docs)} sample documents")
 
         assistant.add_documents(sample_docs)
 
@@ -146,15 +213,15 @@ def main():
             if question.lower() == "quit":
                 done = True
             else:
-                result = assistant.query(question)
+                result = assistant.invoke(question)
                 print(result)
 
     except Exception as e:
-        print(f"Error running RAG assistant: {e}")
-        print("Make sure you have set up your .env file with at least one API key:")
-        print("- OPENAI_API_KEY (OpenAI GPT models)")
-        print("- GROQ_API_KEY (Groq Llama models)")
-        print("- GOOGLE_API_KEY (Google Gemini models)")
+        logger.error(f"Error running RAG assistant: {e}")
+        logger.error("Make sure you have set up your .env file with at least one API key:")
+        logger.error("- OPENAI_API_KEY (OpenAI GPT models)")
+        logger.error("- GROQ_API_KEY (Groq Llama models)")
+        logger.error("- GOOGLE_API_KEY (Google Gemini models)")
 
 
 if __name__ == "__main__":

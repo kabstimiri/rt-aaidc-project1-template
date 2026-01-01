@@ -1,8 +1,12 @@
 import os
+import logging
 import chromadb
 from typing import List, Dict, Any
+
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import SentenceTransformer
 
+logger = logging.getLogger(__name__)
 
 class VectorDB:
     """
@@ -28,7 +32,7 @@ class VectorDB:
         self.client = chromadb.PersistentClient(path="./chroma_db")
 
         # Load embedding model
-        print(f"Loading embedding model: {self.embedding_model_name}")
+        logger.info(f"Loading embedding model: {self.embedding_model_name}")
         self.embedding_model = SentenceTransformer(self.embedding_model_name)
 
         # Get or create collection
@@ -37,7 +41,7 @@ class VectorDB:
             metadata={"description": "RAG document collection"},
         )
 
-        print(f"Vector database initialized with collection: {self.collection_name}")
+        logger.info(f"Vector database initialized with collection: {self.collection_name}")
 
     def chunk_text(self, text: str, chunk_size: int = 500) -> List[str]:
         """
@@ -68,9 +72,9 @@ class VectorDB:
         #
         # Feel free to try different approaches and see what works best!
 
-        chunks = []
         # Your implementation here
-
+        text_splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=0)
+        chunks = text_splitter.split_documents(text)
         return chunks
 
     def add_documents(self, documents: List) -> None:
@@ -89,9 +93,34 @@ class VectorDB:
         # HINT: Store the embeddings, documents, metadata, and IDs in your vector database
         # HINT: Print progress messages to inform the user
 
-        print(f"Processing {len(documents)} documents...")
+        logger.info(f"Processing {len(documents)} documents...")
+
+        split_docs = self.chunk_text(documents)
+
+        texts = []
+        metadatas = []
+        ids = []
+
+        for i, doc in enumerate(split_docs):
+            chunk_id = f"{doc.metadata['source_id']}_{i}"
+
+            texts.append(doc.page_content)
+            metadatas.append({
+                **doc.metadata,
+                "chunk_id": chunk_id
+            })
+            ids.append(chunk_id)
+
+        embeddings = self.embedding_model.encode(texts)
+
+        self.collection.add(
+            embeddings=embeddings,
+            documents=texts,
+            metadatas=metadatas,
+            ids=ids
+        )
         # Your implementation here
-        print("Documents added to vector database")
+        logger.info("Documents added to vector database")
 
     def search(self, query: str, n_results: int = 5) -> Dict[str, Any]:
         """
@@ -110,11 +139,19 @@ class VectorDB:
         # HINT: Use your vector database's search/query method with the query embedding and n_results
         # HINT: Return a dictionary with keys: 'documents', 'metadatas', 'distances', 'ids'
         # HINT: Handle the case where results might be empty
+        # Convert question to vector
+        query_vector = self.embedding_model.encode(query)
+        # Search for similar content
+        results = self.collection.query(
+            query_embeddings=[query_vector],
+            n_results=n_results,
+            include=["documents", "metadatas", "distances"]
+        )
 
         # Your implementation here
         return {
-            "documents": [],
-            "metadatas": [],
-            "distances": [],
-            "ids": [],
+            "documents": results.get("documents", [[]])[0],
+            "metadatas": results.get("metadatas", [[]])[0],
+            "distances": results.get("distances", [[]])[0],
+            "ids": results.get("ids", [[]])[0],
         }
